@@ -1,0 +1,4 @@
+# Jetson Orin. Install NVIDIA's own torch/torchvision wheels FIRST (docs/DEPLOY_JETSON.md),
+# otherwise pip installs a CPU-only torch.
+-r requirements.txt
+smbus2

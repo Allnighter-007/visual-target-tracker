@@ -1,0 +1,16 @@
+# OpenCV 5 removed CSRT/KCF and the Haar CascadeClassifier that we use as fallbacks, so stay on 4.x.
+# ultralytics also pulls in plain opencv-python, which overwrites the contrib build.
+# After installing, run the second command in README "Quick start" to restore contrib.
+opencv-python>=4.9,<5
+opencv-contrib-python>=4.9,<5
+numpy
+ultralytics>=8.3
+lap>=0.5.12
+onnx
+onnxruntime
+pyserial>=3.5
+pyyaml
+certifi
+flask>=3.0
+matplotlib
+pytest

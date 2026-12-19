@@ -1,0 +1,150 @@
+# Load order (later wins): this file -> modes.<mode> -> local.yaml[<mode>] -> command-line --set.
+# The `save` command writes tuned values to local.yaml, so the comments here are never lost and
+# gains tuned in simulation can never leak onto the real hardware.
+mode: sim
+
+camera:
+  source: 0              # webcam index, video path, or URL
+  driver: webcam         # webcam | video | picam | sim
+  width: 640
+  height: 480
+  fps: 30
+  hfov_deg: 60.0         # datasheet value, or use tools/calibrate_camera.py
+  vfov_deg: 46.8         # 2*atan(tan(hfov/2)*height/width) for square pixels
+  calibration: null      # path to a calibrate_camera.py result; overrides the FOV values
+  flip: none             # none | h | v | both
+  lock_exposure: false   # freeze exposure/white balance after settle_s (recommended for colour tracking)
+  settle_s: 1.5
+  exposure: null         # driver-specific value; null = freeze whatever auto-exposure settled on
+  latency_s: 0.08        # age of a frame when it reaches us. Measure with tools/latency_test.py; if unsure, guess LOW:
+                         # an over-estimate makes the loop unstable, an under-estimate only adds lag
+  loop_video: true
+  stall_s: 1.0           # no new frame for this long = treat the target as not visible
+
+detector:
+  model: models/yolo11n.pt
+  backend: pytorch       # pytorch | onnx | openvino | ncnn | engine   (file must be exported first)
+  imgsz: 416
+  device: auto           # auto | cpu | mps | cuda
+  conf: 0.25
+  detect_every_n: 1      # >1: run a cheap single-object tracker between detections
+  robot_model: null      # custom YOLO weights with a `robot` class (tools/train_custom.py)
+  robot_marker_ids: []   # ArUco ids that mean "robot"; empty = any marker
+  any_sources: [yolo, face, aruco]
+  face_model: models/face_yunet.onnx
+  face_conf: 0.6
+  hsv_min_area: 150      # px^2
+  # Real height in metres, for a distance estimate from the box height (markers measure their own).
+  # Only right when the whole object is in view: a person cut off at the waist reads too far away.
+  real_height_m: {person: 1.7, face: 0.24, car: 1.5, truck: 3.0, bus: 3.0, motorcycle: 1.1, bicycle: 1.0, ball: 0.07}
+  hsv_min_circularity: 0.65
+  aruco_marker_m: 0.05   # printed marker side length, metres
+
+tracker:
+  type: vit              # vit | csrt | kcf (falls back in this order)
+  vit_model: models/vittrack.onnx
+  track_buffer_s: 1.0    # how long BoT-SORT keeps a lost id; converted to frames using the measured FPS
+  gmc_method: sparseOptFlow   # camera-motion compensation: the camera itself moves
+
+target:
+  acquire_hits: 4        # consecutive frames before a lock
+  drop_conf: 0.35
+  accept_conf: 0.6       # higher than drop_conf on purpose: hysteresis
+  accept_hits: 5
+  accept_score: 0.5      # minimum distance+size+appearance score when re-acquiring
+  coast_s: 0.8
+  coast_decay_s: 0.4     # time constant for slowing down while coasting
+  reacquire_s: 3.0
+  reacquire_base_deg: 4.0
+  reacquire_growth_deg_s: 8.0
+  measurement_std_deg: 0.15
+  accel_std_deg_s2: 10.0 # how hard targets accelerate. Higher reacts faster but tolerates less latency error
+
+search:
+  delay_s: 0.7           # look at the current view before sweeping
+  speed_deg_s: 25.0
+  tilt_rows_deg: [0, -15, 15]   # relative to home
+
+control:
+  rate_hz: 30
+  prediction: true       # Kalman + latency compensation; false = plain filtered PD
+  ema_alpha: 0.6         # measurement filter when prediction is off
+  pan:  {kp: 0.25, kd: 0.05, ki: 0.0, deadband_deg: 0.7, min_deg: 10, max_deg: 170, home_deg: 90, invert: false}
+  tilt: {kp: 0.25, kd: 0.05, ki: 0.0, deadband_deg: 0.7, min_deg: 40, max_deg: 140, home_deg: 90, invert: false}
+  kff: 0.8               # velocity feed-forward (used only with prediction)
+  ff_min_rate_deg_s: 3.0 # below this the target counts as static, so noise cannot creep the head
+  derivative_alpha: 0.4
+  integral_limit_deg: 5.0
+  max_step_deg: 6.0      # per control tick
+  slew_deg_s: 150.0
+  home_speed_deg_s: 60.0
+  actuator_lag_s: 0.05   # command -> motion delay of the servo itself
+  max_predict_s: 0.35
+  stale_s: 0.5           # hold if vision has produced nothing for this long
+
+base:                    # optional wheeled-robot mode (no motor driver included, see docs/ARCHITECTURE.md)
+  enabled: false
+  k_turn: 1.5
+  k_drive: 1.2
+  target_height_frac: 0.5
+  max_v: 0.4
+  max_w: 1.5
+  decay_s: 0.3
+
+serial:
+  port: auto             # auto | COM5 | /dev/ttyUSB0 | socket://127.0.0.1:7777 (mock MCU)
+  baud: 115200
+  rate_hz: 40
+  min_delta_deg: 0.2
+  keepalive_s: 0.2       # must stay below the MCU's 500 ms watchdog
+  boot_wait_s: 2.0       # Arduino resets when the port opens
+  link_timeout_s: 0.6
+  framing: ascii         # ascii | cobs (firmware must be built with USE_COBS)
+  mcu_slew_deg_s: 200
+  watchdog_home_s: 0     # MCU returns home after this much silence; 0 = hold forever
+
+actuator: serial         # serial | sim | pca9685
+pca9685: {i2c_bus: 1, address: 0x40, pan_channel: 0, tilt_channel: 1, min_us: 500, max_us: 2500}
+
+sim:
+  latency_s: 0.12        # injected camera latency
+  noise: 3.0             # pixel noise (std dev)
+  servo_speed_deg_s: 300.0
+  servo_tau_s: 0.04
+  servo_deadband_deg: 0.2
+  backlash_deg: 0.3
+  targets:               # pan/tilt are world angles; amp/period describe a sine path
+    - {type: ball, colour: red,    size_deg: 5,  pan: 90,  tilt: 90, pan_amp: 25, pan_period: 8, tilt_amp: 8, tilt_period: 6}
+    - {type: ball, colour: blue,   size_deg: 5,  pan: 60,  tilt: 72}
+    - {type: ball, colour: green,  size_deg: 5,  pan: 112, tilt: 108}
+    - {type: marker, id: 7,        size_deg: 8,  pan: 48,  tilt: 95, pan_amp: 5, pan_period: 9}
+    - {type: image, asset: person, size_deg: 30, pan: 135, tilt: 92, pan_amp: 8, pan_period: 10}
+    - {type: image, asset: bus,    size_deg: 30, pan: 20,  tilt: 80}
+
+dashboard:
+  enabled: true
+  host: 0.0.0.0          # reachable from a phone; 127.0.0.1 = this computer only
+  port: 8080             # 5000 clashes with AirPlay on macOS
+  token: auto            # auto = random token per run when not loopback-only; or set your own
+  fps: 15
+  jpeg_quality: 75
+
+net_api: {enabled: true, host: 127.0.0.1, port: 8765}
+
+logging: {enabled: true, dir: logs, level: INFO}
+
+startup_commands: []
+
+modes:
+  sim:
+    actuator: sim
+    camera: {driver: sim, latency_s: 0.12}
+    detector: {any_sources: [hsv, aruco]}
+    startup_commands: ["track red ball"]
+  laptop: {}
+  pi5:                   # Raspberry Pi 5, CPU only
+    camera: {driver: picam}
+    detector: {backend: ncnn, imgsz: 320, device: cpu, detect_every_n: 4}
+    dashboard: {fps: 10}
+  jetson:
+    detector: {backend: engine, imgsz: 640, device: cuda}

@@ -1,0 +1,4 @@
+# Raspberry Pi 5. See docs/DEPLOY_PI5.md: picamera2 comes from apt, not pip.
+-r requirements.txt
+ncnn
+smbus2

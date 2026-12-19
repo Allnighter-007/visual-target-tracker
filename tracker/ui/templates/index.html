@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Target tracker</title>
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme: dark; --bg:#14171a; --panel:#1e2327; --line:#353c42; --text:#e8ecee; --dim:#a3adb4;
+        --accent:#4fc3d9; --ok:#62d26f; --warn:#f2b63c; --stop:#d92d20; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 system-ui, sans-serif; }
+main { display:grid; grid-template-columns:minmax(0,1fr) 380px; gap:16px; padding:16px; max-width:1400px; margin:auto; }
+@media (max-width:900px) { main { grid-template-columns:minmax(0,1fr); padding:8px 8px 84px; }
+  #estop { position:fixed; left:8px; right:8px; bottom:8px; width:auto; z-index:2; } }
+section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:12px; }
+h2 { font-size:14px; margin:0 0 8px; color:var(--dim); font-weight:600; }
+#view { position:relative; background:#000; border-radius:8px; overflow:hidden; aspect-ratio:4/3; }
+#view img { width:100%; height:100%; object-fit:contain; display:block; user-select:none; }
+#view.picking { cursor:crosshair; touch-action:none; outline:2px solid var(--accent); }
+#box { position:absolute; border:2px solid var(--accent); display:none; pointer-events:none; }
+button, select, input[type=text] { font:inherit; color:var(--text); background:#2a3136; border:1px solid var(--line);
+  border-radius:6px; padding:9px 12px; min-height:40px; }
+button { cursor:pointer; } button:hover { border-color:var(--accent); }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; } .row + .row { margin-top:8px; }
+.grow { flex:1; min-width:0; }
+#estop { background:var(--stop); border-color:var(--stop); color:#fff; font-weight:700; font-size:19px; width:100%; min-height:60px; }
+#reply { margin:8px 0; min-height:1.4em; white-space:pre-wrap; overflow-wrap:anywhere; } #reply.bad { color:var(--warn); }
+dl { display:grid; grid-template-columns:auto 1fr; gap:4px 12px; margin:0; font-variant-numeric:tabular-nums; }
+dt { color:var(--dim); } dd { margin:0; text-align:right; overflow-wrap:anywhere; }
+.slider { display:grid; grid-template-columns:76px 1fr 52px; gap:8px; align-items:center; min-height:32px; }
+.slider input { width:100%; accent-color:var(--accent); } .slider output { text-align:right; font-variant-numeric:tabular-nums; }
+#pad { display:grid; grid-template-columns:repeat(3,52px); gap:6px; justify-content:center; }
+#mask { width:100%; border-radius:6px; background:#000; margin:8px 0; min-height:80px; }
+#offline { display:none; background:var(--stop); color:#fff; padding:8px 16px; text-align:center; }
+</style>
+</head>
+<body>
+<div id="offline" role="alert">Connection to the tracker lost. Use the physical stop if the head is moving.</div>
+<main>
+<div>
+  <div id="view"><img src="/video" alt="Live camera view with tracking overlay" draggable="false"><div id="box"></div></div>
+  <section style="margin-top:12px">
+    <form id="form" class="row">
+      <input id="text" class="grow" type="text" aria-label="Command" placeholder="track red ball" autocomplete="off" autocapitalize="off">
+      <button>Send</button>
+    </form>
+    <p id="reply" role="status"></p>
+    <div class="row">
+      <button data-cmd="track person">Person</button>
+      <button data-cmd="track face">Face</button>
+      <button data-cmd="track vehicle">Vehicle</button>
+      <button data-cmd="track robot">Robot</button>
+      <button id="pick" aria-pressed="false">Select on video</button>
+    </div>
+    <div class="row">
+      <select id="colour" aria-label="Ball colour">{% for c in colours %}<option>{{ c }}</option>{% endfor %}</select>
+      <button id="ball">Track ball</button>
+      <button data-cmd="next">Next target</button>
+      <button data-cmd="scan">Scan</button>
+      <button data-cmd="stop">Stop</button>
+      <button id="record">Record</button>
+    </div>
+  </section>
+</div>
+<div>
+  <section>
+    <button id="estop" data-cmd="estop">E-STOP</button>
+    <div class="row" style="margin-top:8px"><button class="grow" data-cmd="reset">Reset after stop</button></div>
+  </section>
+  <section><h2>Status</h2><dl id="status"></dl></section>
+  <section><h2>Move by hand (arrow keys or WASD)</h2>
+    <div id="pad">
+      <span></span><button data-jog="0 -1" aria-label="Tilt up">↑</button><span></span>
+      <button data-jog="-1 0" aria-label="Pan left">←</button><button data-cmd="home" aria-label="Home">⌂</button><button data-jog="1 0" aria-label="Pan right">→</button>
+      <span></span><button data-jog="0 1" aria-label="Tilt down">↓</button><span></span>
+    </div></section>
+  <section><h2>Tuning</h2><div id="sliders"></div>
+    <div class="row" style="margin-top:8px"><button data-cmd="save">Save settings</button></div></section>
+  <section><details id="hsv"><summary>Colour calibration</summary>
+    <img id="mask" alt="Mask: white pixels match the colour">
+    <div class="row"><label>Range <select id="range"></select></label></div>
+    <div id="hsvSliders"></div>
+    <div class="row" style="margin-top:8px"><button data-cmd="save">Save presets</button><button data-cmd="load hsv">Reload presets</button></div>
+  </details></section>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let state = {}, jogAt = 0;
+
+async function send(text) {
+  try {
+    const r = await fetch('/api/command', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text})});
+    const d = await r.json();
+    $('reply').textContent = d.message; $('reply').className = d.ok ? '' : 'bad';
+    return d.ok;
+  } catch { $('reply').textContent = 'Could not reach the tracker.'; $('reply').className = 'bad'; return false; }
+}
+document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => send(b.dataset.cmd));
+$('form').onsubmit = async e => { e.preventDefault(); if (await send($('text').value)) $('text').value = ''; };
+$('ball').onclick = () => send(`track ${$('colour').value} ball`);
+$('record').onclick = () => send(`record ${state.recording ? 'off' : 'on'}`);
+
+// Manual movement: repeat while held
+function jog(dir) {
+  if (performance.now() - jogAt < 90) return;
+  jogAt = performance.now();
+  send('jog ' + dir.split(' ').map(v => v * 2).join(' '));
+}
+document.querySelectorAll('[data-jog]').forEach(b => {
+  let timer; const end = () => clearInterval(timer);
+  b.onpointerdown = () => { jog(b.dataset.jog); timer = setInterval(() => jog(b.dataset.jog), 100); };
+  b.onpointerup = b.onpointerleave = b.onpointercancel = end;
+  b.onclick = e => { if (e.detail === 0) jog(b.dataset.jog); };   // keyboard activation
+});
+const KEYS = {ArrowUp:'0 -1', w:'0 -1', ArrowDown:'0 1', s:'0 1', ArrowLeft:'-1 0', a:'-1 0', ArrowRight:'1 0', d:'1 0'};
+addEventListener('keydown', e => {
+  if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+  const dir = KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+  if (dir) { e.preventDefault(); jog(dir); }
+});
+
+// Drag a box on the video
+const view = $('view'), img = view.querySelector('img'), box = $('box'); let start = null;
+function picking(on) { view.classList.toggle('picking', on); $('pick').setAttribute('aria-pressed', on);
+  if (on) $('reply').textContent = 'Drag a box around the object in the video.'; }
+$('pick').onclick = () => picking(!view.classList.contains('picking'));
+function rect(e) { const r = view.getBoundingClientRect(), c = (v, m) => Math.max(0, Math.min(m, v));
+  const x = c(e.clientX - r.left, r.width), y = c(e.clientY - r.top, r.height);
+  return start ? [Math.min(x, start[0]), Math.min(y, start[1]), Math.abs(x - start[0]), Math.abs(y - start[1])] : [x, y]; }
+view.onpointerdown = e => { if (!view.classList.contains('picking')) return; start = null; start = rect(e); view.setPointerCapture(e.pointerId); };
+view.onpointermove = e => { if (!start) return; const [x, y, w, h] = rect(e);
+  box.style.cssText = `display:block;left:${x}px;top:${y}px;width:${w}px;height:${h}px`; };
+view.onpointercancel = () => { start = null; box.style.display = 'none'; };
+view.onpointerup = e => { if (!start) return; const b = rect(e); start = null; box.style.display = 'none';
+  // The image is letterboxed when the camera is not 4:3
+  const s = Math.min(view.clientWidth / img.naturalWidth, view.clientHeight / img.naturalHeight);
+  const ox = (view.clientWidth - img.naturalWidth * s) / 2, oy = (view.clientHeight - img.naturalHeight * s) / 2;
+  const x0 = Math.max(0, (b[0] - ox) / s), y0 = Math.max(0, (b[1] - oy) / s);
+  const x1 = Math.min(img.naturalWidth, (b[0] + b[2] - ox) / s), y1 = Math.min(img.naturalHeight, (b[1] + b[3] - oy) / s);
+  picking(false); send('select ' + [x0, y0, x1 - x0, y1 - y0].map(v => Math.max(0, Math.floor(v))).join(' ')); };
+
+// Sliders
+function slider(parent, label, min, max, step, onchange) {
+  const row = document.createElement('label'); row.className = 'slider';
+  const name = document.createElement('span'), input = document.createElement('input'), out = document.createElement('output');
+  name.textContent = label; Object.assign(input, {type:'range', min, max, step});
+  input.oninput = () => out.textContent = input.value; input.onchange = () => onchange(input.value);
+  row.append(name, input, out); parent.append(row);
+  return v => { if (document.activeElement !== input) { input.value = v; out.textContent = +(+v).toFixed(3); } };
+}
+const tuning = {}, hsvSet = [];
+['H low','S low','V low','H high','S high','V high'].forEach((n, i) =>
+  hsvSet.push(slider($('hsvSliders'), n, 0, i % 3 ? 255 : 179, 1, v => {
+    const colour = $('colour').value, r = structuredClone(state.hsv[colour]);
+    r[$('range').value][i < 3 ? 0 : 1][i % 3] = +v; send(`set hsv ${colour} ${r.flat(2).join(' ')}`); })));
+function showHsv() {
+  const ranges = state.hsv?.[$('colour').value]; if (!ranges) return;
+  if ($('range').length !== ranges.length) $('range').replaceChildren(...ranges.map((_, i) => new Option(i + 1, i)));
+  const r = ranges[$('range').value || 0]; hsvSet.forEach((set, i) => set(r[i < 3 ? 0 : 1][i % 3]));
+}
+function showMask() { $('mask').src = $('hsv').open ? `/mask?colour=${encodeURIComponent($('colour').value)}` : 'data:,'; }
+$('hsv').ontoggle = showMask; $('colour').onchange = () => { $('range').replaceChildren(); showHsv(); showMask(); }; $('range').onchange = showHsv;
+
+// Status
+const n = (v, d = 1, u = '') => v == null ? '–' : v.toFixed(d) + u;
+async function poll() {
+  try {
+    const r = await fetch('/api/state', {signal: AbortSignal.timeout(2000)}); if (!r.ok) throw 0;
+    state = await r.json(); $('offline').style.display = 'none';
+    const s = state, rows = s.state ? {
+      'State': s.state + (s.on_target ? ', on target' : ''), 'Target': s.command || 'none',
+      'Locked': s.track_id == null ? '–' : `${s.target_class} #${s.track_id} (${n(s.conf, 2)})`,
+      'Distance': n(s.distance_m, 2, ' m'), 'Pan / tilt': `${n(s.pan_actual)}° / ${n(s.tilt_actual)}°`,
+      'Error': `${n(s.e_px_x, 0)}, ${n(s.e_px_y, 0)} px`, 'Latency': n(s.latency_ms, 0, ' ms'),
+      'FPS': `camera ${n(s.fps_capture, 0)}, detect ${n(s.fps_detect, 0)}, control ${n(s.fps_control, 0)}`,
+      'In view': s.in_view.map(d => `${d.cls} #${d.id}`).join(', ') || 'nothing', 'Motor link': s.link,
+      ...(s.cpu_temp_c ? {'CPU': n(s.cpu_temp_c, 0, ' °C')} : {}), ...(s.notice ? {'Problem': s.notice} : {})} : {'State':'starting'};
+    $('status').replaceChildren(...Object.entries(rows).flatMap(([k, v]) => {
+      const t = document.createElement('dt'), d = document.createElement('dd'); t.textContent = k; d.textContent = v;
+      if (k === 'Problem' || (k === 'Motor link' && !s.link_ok)) d.style.color = 'var(--warn)'; return [t, d]; }));
+    $('record').textContent = s.recording ? 'Stop recording' : 'Record';
+    for (const [k, v] of Object.entries(s.sliders)) (tuning[k] ??= slider($('sliders'), k, v.min, v.max, 0.01, x => send(`set ${k} ${x}`)))(v.value);
+    showHsv();
+  } catch { $('offline').style.display = 'block'; }
+  setTimeout(poll, 250);
+}
+poll();
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+logs/
+models/
+config/local.yaml
+config/calibration.yaml
+firmware/.pio/
+.pytest_cache/
+runs/
